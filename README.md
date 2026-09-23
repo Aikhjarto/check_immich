@@ -10,6 +10,9 @@ monitoring host needs nothing but network access and an API token.
 | `storage` | How much of the storage is used? |
 | `stats` | How many photos and videos are stored, and how much space do they use? |
 
+`rotate` is not a check: it gives the API key a new secret, see
+[Key rotation](#key-rotation).
+
 ## Usage
 
 ```sh
@@ -25,7 +28,8 @@ HTTPS, `-k` to skip certificate verification, `-t` timeout in seconds.
 
 `health` uses the unauthenticated ping endpoint. `storage` and `stats` need an
 API token, created in Immich under **Account settings → API keys**. Read
-permissions are enough.
+permissions are enough for the checks; `rotate` also needs `apiKey.read` and
+`apiKey.rotate`.
 
 Never pass the token with `-T` in a service definition: command lines are
 visible to every user via `ps`. Put it in a file that only the monitoring user
@@ -44,6 +48,50 @@ The token is taken from, in this order:
 2. `-f` / `--token-file`
 3. `$IMMICH_API_TOKEN_FILE`
 4. `$IMMICH_API_TOKEN`
+
+## Key rotation
+
+`check_immich rotate` gives the API key a new secret and writes it back into
+the token file:
+
+```sh
+check_immich rotate -H immich.example.com -f /etc/icinga2/immich.token
+```
+
+Immich API keys do not expire, so every run rotates and the cron schedule
+decides how often. Rotation keeps the name and the permissions of the key.
+
+Run it from cron as the owner of the token file or as root, not as a check of
+the monitoring system, for example weekly:
+
+```
+# /etc/cron.d/check_immich-rotate
+17 3 * * 0 root chronic /usr/lib/nagios/plugins/check_immich rotate -H immich.example.com -f /etc/icinga2/immich.token
+```
+
+`chronic` from moreutils keeps cron quiet unless a run fails. If a rotation
+leaves a broken key behind, the `storage` and `stats` checks report it as
+UNKNOWN.
+
+How the rotation stays safe:
+
+- A lock file next to the credential (`<file>.lock`) makes sure only one
+  rotation runs at a time. The directory has to be writable for it and for the
+  replacement file.
+- The replacement file is created with the owner and mode of the old one
+  before anything is sent to the server, then written, synced and renamed over
+  the old file. Checks read either the old or the new key, never a
+  half-written one; a check that read the old one just before the switch may
+  report UNKNOWN once.
+- A failed rotation is never retried. When it is unclear whether the server
+  rotated (timeout, server error), `rotate` exits CRITICAL and leaves the file
+  alone; the next run shows whether the stored key still works.
+- Use a separate key per monitoring host. Copies of the same file on two
+  hosts break as soon as one of them rotates.
+
+`rotate` exits `0` when it rotated, `2` when the outcome is uncertain or the
+new key does not work, and `3` when nothing was rotated (rejected key, missing
+permission, unwritable directory, another rotation running).
 
 ## Thresholds
 

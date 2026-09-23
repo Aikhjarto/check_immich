@@ -5,11 +5,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import argparse
+import fcntl
 import json
 import os
 import socket
 import ssl
+import stat
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -21,7 +24,7 @@ UNKNOWN = 3
 
 STATE_TEXT = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
 
-VERSION = "0.1"
+VERSION = "0.2"
 DEFAULT_PORT = 2283
 DEFAULT_TIMEOUT = 10
 
@@ -137,11 +140,11 @@ def read_token(args):
     return None
 
 
-def api_get(args, path, token=None):
+def http_request(args, path, token, method="GET"):
     scheme = "https" if args.ssl else "http"
     url = "%s://%s:%d/api%s" % (scheme, args.hostname, args.port, path)
 
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    request = urllib.request.Request(url, headers={"Accept": "application/json"}, method=method)
     if token:
         request.add_header("x-api-key", token)
 
@@ -153,9 +156,15 @@ def api_get(args, path, token=None):
             context.verify_mode = ssl.CERT_NONE
 
     started = time.monotonic()
+    with urllib.request.urlopen(request, timeout=args.timeout, context=context) as response:
+        body = response.read()
+    return json.loads(body.decode("utf-8")), time.monotonic() - started
+
+
+def api_get(args, path, token=None):
+    url = "%s://%s:%d/api%s" % ("https" if args.ssl else "http", args.hostname, args.port, path)
     try:
-        with urllib.request.urlopen(request, timeout=args.timeout, context=context) as response:
-            body = response.read()
+        return http_request(args, path, token)
     except urllib.error.HTTPError as err:
         if err.code in (401, 403):
             raise PluginError(UNKNOWN, "API token rejected for %s (HTTP %d)" % (path, err.code))
@@ -166,10 +175,6 @@ def api_get(args, path, token=None):
         raise PluginError(CRITICAL, "cannot reach %s: %s" % (url, err.reason))
     except socket.timeout:
         raise PluginError(CRITICAL, "timeout after %gs while reading %s" % (args.timeout, url))
-    elapsed = time.monotonic() - started
-
-    try:
-        return json.loads(body.decode("utf-8")), elapsed
     except (UnicodeDecodeError, ValueError):
         raise PluginError(UNKNOWN, "no valid JSON returned by %s" % path)
 
@@ -179,6 +184,73 @@ def require_token(args):
     if not token:
         raise PluginError(UNKNOWN, "no API token given, use -T, -f or $IMMICH_API_TOKEN")
     return token
+
+
+class TokenFile:
+    """Token file that can be replaced safely while other checks read it."""
+
+    def __init__(self, path):
+        self.path = os.path.realpath(os.path.expanduser(path))
+        self.directory = os.path.dirname(self.path)
+        self.lock = None
+        self.pending = None
+
+    def __enter__(self):
+        try:
+            self.lock = open(self.path + ".lock", "a")
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PluginError(UNKNOWN, "another rotation of %s is running" % self.path)
+        except OSError as err:
+            raise PluginError(UNKNOWN, "cannot lock %s: %s" % (self.path, err))
+        return self
+
+    def __exit__(self, *exc):
+        self.discard()
+        self.lock.close()
+
+    def read(self):
+        try:
+            with open(self.path, "r") as handle:
+                return handle.read().strip()
+        except OSError as err:
+            raise PluginError(UNKNOWN, "cannot read token file: %s" % err)
+
+    def prepare(self):
+        """Runs before the rotation request, so a file that cannot be stored stops it."""
+        try:
+            info = os.stat(self.path)
+            fd, name = tempfile.mkstemp(prefix=".%s." % os.path.basename(self.path), dir=self.directory)
+        except OSError as err:
+            raise PluginError(UNKNOWN, "cannot create a replacement for %s: %s" % (self.path, err))
+        self.pending = (fd, name)
+        try:
+            os.fchown(fd, info.st_uid, info.st_gid)
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+        except OSError as err:
+            raise PluginError(UNKNOWN, "cannot keep owner and mode of %s (%s), rotate as its owner or as root"
+                                       % (self.path, err))
+
+    def commit(self, secret):
+        fd, name = self.pending
+        self.pending = None
+        with os.fdopen(fd, "w") as handle:
+            handle.write(secret)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, self.path)
+        directory = os.open(self.directory, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def discard(self):
+        if self.pending:
+            fd, name = self.pending
+            self.pending = None
+            os.close(fd)
+            os.unlink(name)
 
 
 def check_health(args):
@@ -278,6 +350,48 @@ def check_stats(args):
     return state, message, perf
 
 
+def rotate(args):
+    path = args.token_file or os.environ.get("IMMICH_API_TOKEN_FILE")
+    if not path:
+        raise PluginError(UNKNOWN, "rotation writes the new key back, give the token file with -f or "
+                                   "$IMMICH_API_TOKEN_FILE")
+
+    with TokenFile(path) as token_file:
+        token = token_file.read()
+        key, _ = api_get(args, "/api-keys/me", token)
+        name = key.get("name", "?")
+
+        token_file.prepare()
+        try:
+            answer, _ = http_request(args, "/api-keys/%s/rotate" % key["id"], token, "POST")
+            new_token = answer["secret"]
+        except urllib.error.HTTPError as err:
+            if err.code < 500:
+                raise PluginError(UNKNOWN, "Immich refused the rotation with HTTP %d, the stored key is unchanged "
+                                           "and still valid; the key needs the apiKey.rotate permission" % err.code)
+            raise PluginError(CRITICAL, uncertain_rotation("HTTP %d" % err.code))
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise PluginError(CRITICAL, uncertain_rotation(err))
+
+        try:
+            token_file.commit(new_token)
+        except OSError as err:
+            raise PluginError(CRITICAL, "Immich rotated the key, but storing the new one failed (%s); the old "
+                                        "key is invalid, create a new one" % err)
+
+    try:
+        api_get(args, "/api-keys/me", new_token)
+    except PluginError as err:
+        raise PluginError(CRITICAL, "stored the rotated key, but it does not work: %s" % err.message)
+
+    return OK, "rotated API key %r" % name, []
+
+
+def uncertain_rotation(reason):
+    return ("rotation request failed (%s) and Immich may have processed it anyway; the stored key is "
+            "unchanged, if it is rejected now, create a new key" % reason)
+
+
 MODES = {
     "health": (check_health, "check that the server answers its ping endpoint", float),
     "storage": (check_storage, "check the storage usage of the server", float),
@@ -292,40 +406,54 @@ def build_parser():
     )
     parser.add_argument("-V", "--version", action="version", version="check_immich %s" % VERSION)
 
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("-H", "--hostname", required=True, help="host name or address of the Immich server")
-    common.add_argument("-p", "--port", type=int, default=DEFAULT_PORT,
-                        help="port of the Immich server (default: %d)" % DEFAULT_PORT)
-    common.add_argument("-S", "--ssl", action="store_true", help="use HTTPS instead of HTTP")
-    common.add_argument("-k", "--insecure", action="store_true",
-                        help="do not verify the TLS certificate")
-    common.add_argument("-t", "--timeout", type=float, default=DEFAULT_TIMEOUT,
-                        help="timeout in seconds (default: %d)" % DEFAULT_TIMEOUT)
-    common.add_argument("-T", "--token", help="API token; visible in the process list, prefer -f")
-    common.add_argument("-f", "--token-file", help="file holding the API token")
-    common.add_argument("-w", "--warning", help="warning threshold as a range")
-    common.add_argument("-c", "--critical", help="critical threshold as a range")
+    connection = argparse.ArgumentParser(add_help=False)
+    connection.add_argument("-H", "--hostname", required=True, help="host name or address of the Immich server")
+    connection.add_argument("-p", "--port", type=int, default=DEFAULT_PORT,
+                            help="port of the Immich server (default: %d)" % DEFAULT_PORT)
+    connection.add_argument("-S", "--ssl", action="store_true", help="use HTTPS instead of HTTP")
+    connection.add_argument("-k", "--insecure", action="store_true", help="do not verify the TLS certificate")
+    connection.add_argument("-t", "--timeout", type=float, default=DEFAULT_TIMEOUT,
+                            help="timeout in seconds (default: %d)" % DEFAULT_TIMEOUT)
+
+    check = argparse.ArgumentParser(add_help=False)
+    check.add_argument("-T", "--token", help="API token; visible in the process list, prefer -f")
+    check.add_argument("-f", "--token-file", help="file holding the API token")
+    check.add_argument("-w", "--warning", help="warning threshold as a range")
+    check.add_argument("-c", "--critical", help="critical threshold as a range")
 
     subparsers = parser.add_subparsers(dest="mode", required=True, metavar="MODE")
     for name, (_, description, _) in sorted(MODES.items()):
-        subparsers.add_parser(name, parents=[common], help=description, description=description)
+        subparsers.add_parser(name, parents=[connection, check], help=description, description=description)
+
+    help_text = "rotate the API key and store the new one"
+    rotation = subparsers.add_parser("rotate", parents=[connection], help=help_text, description=help_text)
+    rotation.add_argument("-f", "--token-file", help="file holding the API token, the new token replaces it")
 
     return parser
 
 
 def main():
     args = build_parser().parse_args()
-    handler, _, parse_value = MODES[args.mode]
 
     try:
-        args.warning = Range.parse(args.warning, parse_value) if args.warning else None
-        args.critical = Range.parse(args.critical, parse_value) if args.critical else None
-        state, message, perf = handler(args)
+        if args.mode == "rotate":
+            state, message, perf = rotate(args)
+        else:
+            handler, _, parse_value = MODES[args.mode]
+            args.warning = Range.parse(args.warning, parse_value) if args.warning else None
+            args.critical = Range.parse(args.critical, parse_value) if args.critical else None
+            state, message, perf = handler(args)
+    except (KeyError, TypeError, ValueError, IndexError) as err:
+        print("IMMICH %s UNKNOWN - unexpected answer from the server: %r" % (args.mode.upper(), err))
+        return UNKNOWN
     except PluginError as err:
         print("IMMICH %s %s - %s" % (args.mode.upper(), STATE_TEXT[err.state], err.message))
         return err.state
 
-    print("IMMICH %s %s - %s | %s" % (args.mode.upper(), STATE_TEXT[state], message, " ".join(perf)))
+    output = "IMMICH %s %s - %s" % (args.mode.upper(), STATE_TEXT[state], message)
+    if perf:
+        output += " | " + " ".join(perf)
+    print(output)
     return state
 
 
