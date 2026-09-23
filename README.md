@@ -115,3 +115,5 @@ IMMICH STORAGE OK - 14.23% of the storage used (42.0 GiB of 295.2 GiB, 238.2 GiB
 
 `0` OK, `1` WARNING, `2` CRITICAL, `3` UNKNOWN. An unreachable server is
 CRITICAL; a rejected token, a missing token or an unparsable answer is UNKNOWN.
+So is a wrong command line, which argparse alone would report with exit code 2,
+i.e. CRITICAL.

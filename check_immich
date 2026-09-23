@@ -24,7 +24,7 @@ UNKNOWN = 3
 
 STATE_TEXT = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
 
-VERSION = "0.2"
+VERSION = "0.3"
 DEFAULT_PORT = 2283
 DEFAULT_TIMEOUT = 10
 
@@ -399,14 +399,23 @@ MODES = {
 }
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse exits 2 on a usage error, which Nagios reads as CRITICAL; exit UNKNOWN instead."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write("%s: error: %s\n" % (self.prog, message))
+        sys.exit(UNKNOWN)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = ArgumentParser(
         prog="check_immich",
         description="Nagios/Icinga plugin to check an Immich instance via its REST API.",
     )
     parser.add_argument("-V", "--version", action="version", version="check_immich %s" % VERSION)
 
-    connection = argparse.ArgumentParser(add_help=False)
+    connection = ArgumentParser(add_help=False)
     connection.add_argument("-H", "--hostname", required=True, help="host name or address of the Immich server")
     connection.add_argument("-p", "--port", type=int, default=DEFAULT_PORT,
                             help="port of the Immich server (default: %d)" % DEFAULT_PORT)
@@ -415,7 +424,7 @@ def build_parser():
     connection.add_argument("-t", "--timeout", type=float, default=DEFAULT_TIMEOUT,
                             help="timeout in seconds (default: %d)" % DEFAULT_TIMEOUT)
 
-    check = argparse.ArgumentParser(add_help=False)
+    check = ArgumentParser(add_help=False)
     check.add_argument("-T", "--token", help="API token; visible in the process list, prefer -f")
     check.add_argument("-f", "--token-file", help="file holding the API token")
     check.add_argument("-w", "--warning", help="warning threshold as a range")
