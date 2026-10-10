@@ -120,3 +120,19 @@ IMMICH STORAGE OK - 14.23% of the storage used (42.0 GiB of 295.2 GiB, 238.2 GiB
 CRITICAL; a rejected token, a missing token or an unparsable answer is UNKNOWN.
 So is a wrong command line, which argparse alone would report with exit code 2,
 i.e. CRITICAL.
+
+## Bash completion
+
+`completions/check_immich` completes the modes, the options of each mode and
+their values, also when the plugin is called by its full path. The packages
+install it; otherwise copy it to bash-completion's directory:
+
+```sh
+install -D -m 0644 completions/check_immich /usr/share/bash-completion/completions/check_immich
+```
+
+## Tests
+
+```sh
+python3 -m unittest -v
+```
