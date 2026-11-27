@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PLUGIN = os.path.join(ROOT, "check_immich")
 COMPLETION = os.path.join(ROOT, "completions", "check_immich")
-MODES = ("health", "stats", "storage", "rotate")
+MODES = ("health", "stats", "storage", "update", "rotate")
 
 
 def complete(*words, command="check_immich", cwd=None):

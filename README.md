@@ -9,6 +9,7 @@ monitoring host needs nothing but network access and an API token.
 | `health` | Does the server answer its ping endpoint, and how fast? |
 | `storage` | How much of the storage is used? |
 | `stats` | How many photos and videos are stored, and how much space do they use? |
+| `update` | Is a newer Immich release available than the one that is running? |
 
 `rotate` is not a check: it gives the API key a new secret, see
 [Key rotation](#key-rotation).
@@ -19,6 +20,7 @@ monitoring host needs nothing but network access and an API token.
 check_immich health  -H immich.example.com
 check_immich storage -H immich.example.com -f /etc/icinga2/immich.token -w 80 -c 90
 check_immich stats   -H immich.example.com -f /etc/icinga2/immich.token
+check_immich update  -H immich.example.com -f /etc/icinga2/immich.token
 ```
 
 Common options: `-H` host name (required), `-p` port (default 2283), `-S` for
@@ -26,7 +28,7 @@ HTTPS, `-k` to skip certificate verification, `-t` timeout in seconds.
 
 ## API token
 
-`health` uses the unauthenticated ping endpoint. `storage` and `stats` need an
+`health` uses the unauthenticated ping endpoint. `storage`, `stats` and `update` need an
 API token, created in Immich under **Account settings → API keys**. Read
 permissions are enough for the checks; `rotate` also needs `apiKey.read` and
 `apiKey.rotate`.
@@ -107,6 +109,14 @@ The thresholds apply to the response time in seconds (`health`), the storage
 usage in percent (`storage`) and the used space in bytes (`stats`). Byte
 thresholds accept the suffixes `K`, `M`, `G`, `T` and `P`, for example
 `-w 500G -c 1T`.
+
+`update` compares the running version (`/api/server/version`) with the latest
+release the server itself knows (`/api/server/version-check`, which Immich
+fills from GitHub), so the monitoring host needs no internet access. It is
+WARNING while a newer release exists, and UNKNOWN if the server's own release
+check is more than three days old. It has no thresholds (`-w` and `-c` are
+accepted and ignored) and no performance data. A check interval of a few hours
+is enough, for example `check_interval 360`.
 
 ## Performance data
 

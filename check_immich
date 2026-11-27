@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 OK = 0
 WARNING = 1
@@ -24,9 +25,11 @@ UNKNOWN = 3
 
 STATE_TEXT = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
 
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 DEFAULT_PORT = 2283
 DEFAULT_TIMEOUT = 10
+# Immich looks up the latest release on its own; an older answer says its lookup is stuck
+RELEASE_CHECK_MAX_AGE_DAYS = 3
 
 
 class PluginError(Exception):
@@ -356,6 +359,34 @@ def check_stats(args):
     return state, message, perf
 
 
+def check_update(args):
+    """WARNING if Immich knows a release newer than the running version.
+
+    The latest release comes from the server itself (/server/version-check, which
+    Immich fills from GitHub), so the monitoring host needs no internet access.
+    """
+    token = require_token(args)
+    running, _ = api_get(args, "/server/version", token)
+    latest, _ = api_get(args, "/server/version-check", token)
+
+    try:
+        current = (int(running["major"]), int(running["minor"]), int(running["patch"]))
+        release = str(latest["releaseVersion"])
+        parts = release.lstrip("v").split("-")[0].split(".")
+        newest = (int(parts[0]), int(parts[1]), int(parts[2]))
+        checked = datetime.fromisoformat(str(latest["checkedAt"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError, IndexError):
+        raise PluginError(UNKNOWN, "unexpected answer from /server/version or /server/version-check")
+
+    age = (datetime.now(timezone.utc) - checked).total_seconds() / 86400
+    shown = "%d.%d.%d" % current
+    if age > RELEASE_CHECK_MAX_AGE_DAYS:
+        return UNKNOWN, "the release check of the server is %.1f days old (running %s)" % (age, shown), []
+    if newest > current:
+        return WARNING, "update available: running %s, latest %d.%d.%d" % ((shown,) + newest), []
+    return OK, "running %s, latest release %d.%d.%d" % ((shown,) + newest), []
+
+
 def rotate(args):
     path = args.token_file or os.environ.get("IMMICH_API_TOKEN_FILE")
     if not path:
@@ -402,6 +433,7 @@ MODES = {
     "health": (check_health, "check that the server answers its ping endpoint", float),
     "storage": (check_storage, "check the storage usage of the server", float),
     "stats": (check_stats, "report the asset statistics of the server", parse_size),
+    "update": (check_update, "check whether a newer Immich release is available", float),
 }
 
 

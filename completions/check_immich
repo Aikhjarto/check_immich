@@ -39,9 +39,9 @@ _check_immich()
     local options
     case $mode in
         '')
-            options='-h --help -V --version health stats storage rotate'
+            options='-h --help -V --version health stats storage update rotate'
             ;;
-        health | stats | storage)
+        health | stats | storage | update)
             options='-h --help -H --hostname -p --port -S --ssl -k --insecure
                 -t --timeout -T --token -f --token-file -w --warning -c --critical'
             ;;
