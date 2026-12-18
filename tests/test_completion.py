@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PLUGIN = os.path.join(ROOT, "check_immich")
 COMPLETION = os.path.join(ROOT, "completions", "check_immich")
-MODES = ("health", "stats", "storage", "update", "rotate")
+MODES = ("health", "jobs", "stats", "storage", "update", "rotate")
 
 
 def complete(*words, command="check_immich", cwd=None):
@@ -73,10 +73,20 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(complete("rotate", "--token-file", "=", "imm", cwd=directory),
                              ["immich.token"])
 
+    def test_queues(self):
+        self.assertEqual(complete("jobs", "-x", "fac"), ["faceDetection", "facialRecognition"])
+        self.assertEqual(complete("jobs", "--exclude", "=", "thumb"), ["thumbnailGeneration"])
+
+    def test_state_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            open(os.path.join(directory, "jobs.json"), "w").close()
+            self.assertEqual(complete("jobs", "--state-file", "jo", cwd=directory), ["jobs.json"])
+
     def test_no_candidates_for_values(self):
         for option in ("-w", "--critical", "-T", "--port", "--timeout"):
             self.assertEqual(complete("stats", option, ""), [], option)
             self.assertEqual(complete("stats", option, "=", ""), [], option)
+        self.assertEqual(complete("jobs", "--max-failed", ""), [])
 
     def test_unknown_mode(self):
         self.assertEqual(complete("bogus", ""), [])

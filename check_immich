@@ -25,11 +25,14 @@ UNKNOWN = 3
 
 STATE_TEXT = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 DEFAULT_PORT = 2283
 DEFAULT_TIMEOUT = 10
 # Immich looks up the latest release on its own; an older answer says its lookup is stuck
 RELEASE_CHECK_MAX_AGE_DAYS = 3
+# jobs: how long a job may run before WARNING and CRITICAL, unless -w and -c say otherwise
+DEFAULT_JOB_WARNING = "2h"
+DEFAULT_JOB_CRITICAL = "6h"
 
 
 class PluginError(Exception):
@@ -99,6 +102,22 @@ def parse_size(text):
     if text and text[-1].upper() in factors:
         return float(text[:-1]) * factors[text[-1].upper()]
     return float(text)
+
+
+def parse_duration(text):
+    """Parse a duration in seconds, optionally suffixed with s, m, h or d."""
+    factors = {"S": 1, "M": 60, "H": 3600, "D": 86400}
+    text = text.strip()
+    if text and text[-1].upper() in factors:
+        return float(text[:-1]) * factors[text[-1].upper()]
+    return float(text)
+
+
+def human_duration(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return "%d min" % minutes
+    return "%d h %02d min" % (minutes // 60, minutes % 60)
 
 
 def human_bytes(value):
@@ -387,6 +406,145 @@ def check_update(args):
     return OK, "running %s, latest release %d.%d.%d" % ((shown,) + newest), []
 
 
+def default_state_file(args):
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "check_immich", "jobs-%s-%d.json" % (args.hostname, args.port))
+
+
+def load_seen(path):
+    try:
+        with open(path, "r") as handle:
+            seen = json.load(handle)
+        return {str(key): float(value) for key, value in seen.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def save_seen(path, seen):
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".jobs-", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(seen, handle, sort_keys=True)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def describe_job(queue, job):
+    text = "%s: %s" % (queue, job.get("name", "?"))
+    data = job.get("data")
+    if isinstance(data, dict) and data.get("id"):
+        text += " (id %s)" % data["id"]
+    return text
+
+
+def check_jobs(args):
+    """Queues of the job system: jobs running too long, paused queues, failed jobs.
+
+    The API only tells when a job was created, not when it started; a job can
+    wait for hours behind a large import. So the run time counts from the first
+    check that saw the job active, remembered in a small state file.
+    """
+    token = require_token(args)
+    queues, _ = api_get(args, "/queues", token)
+    if not isinstance(queues, list):
+        raise PluginError(UNKNOWN, "unexpected answer from /queues")
+
+    warning = args.warning or Range.parse(DEFAULT_JOB_WARNING, parse_duration)
+    critical = args.critical or Range.parse(DEFAULT_JOB_CRITICAL, parse_duration)
+    excluded = set(args.exclude or [])
+    unknown = excluded - set(str(queue.get("name")) for queue in queues if isinstance(queue, dict))
+    if unknown:
+        raise PluginError(UNKNOWN, "no such queue: %s" % ", ".join(sorted(unknown)))
+    now = time.time()
+
+    totals = {"active": 0, "waiting": 0, "delayed": 0, "failed": 0}
+    paused = []
+    details = []
+    running = []
+    for queue in queues:
+        name = str(queue["name"])
+        counts = queue["statistics"]
+        for key in totals:
+            totals[key] += int(counts.get(key, 0))
+        if queue.get("isPaused"):
+            paused.append(name)
+        busy = ", ".join("%d %s" % (int(counts.get(key, 0)), key)
+                         for key in ("active", "waiting", "delayed", "failed", "paused")
+                         if int(counts.get(key, 0)))
+        if busy or queue.get("isPaused"):
+            details.append("%s%s: %s" % (name, " (paused)" if queue.get("isPaused") else "", busy or "empty"))
+        if int(counts.get("active", 0)) and name not in excluded:
+            jobs, _ = api_get(args, "/queues/%s/jobs?status=active" % name, token)
+            for job in jobs if isinstance(jobs, list) else []:
+                running.append((name, job))
+
+    state_file = args.state_file or default_state_file(args)
+    seen = load_seen(state_file)
+    current = {}
+    oldest = None
+    for name, job in running:
+        key = "%s:%s:%s" % (name, job.get("id", "?"), job.get("timestamp", "?"))
+        current[key] = seen.get(key, now)
+        age = now - current[key]
+        if oldest is None or age > oldest[0]:
+            oldest = (age, name, job)
+    note = ""
+    try:
+        save_seen(state_file, current)
+    except OSError as err:
+        note = " (cannot write the state file %s: %s, run times are not tracked)" % (state_file, err.strerror)
+
+    state = OK
+    problems = []
+    age = oldest[0] if oldest else 0
+    if oldest:
+        description = describe_job(oldest[1], oldest[2])
+        if critical.breached(age):
+            state = CRITICAL
+        elif warning.breached(age):
+            state = WARNING
+        if state != OK:
+            problems.append("%s running for at least %s" % (description, human_duration(age)))
+    if paused:
+        state = max(state, WARNING)
+        problems.append("paused: %s" % ", ".join(paused))
+    if args.max_failed is not None and totals["failed"] > args.max_failed:
+        state = max(state, WARNING)
+        problems.append("%d failed job(s)" % totals["failed"])
+
+    summary = "%d active, %d waiting, %d delayed, %d failed in %d queues" % (
+        totals["active"], totals["waiting"], totals["delayed"], totals["failed"], len(queues))
+    if problems:
+        message = "; ".join(problems) + " - " + summary
+    elif oldest:
+        message = "%s; longest running: %s for %s" % (summary, describe_job(oldest[1], oldest[2]),
+                                                      human_duration(age))
+    else:
+        message = summary
+    message += note
+    if details:
+        message += "\n" + "\n".join(details)
+
+    perf = [
+        perfdata("active", totals["active"], "", None, None, 0),
+        perfdata("waiting", totals["waiting"], "", None, None, 0),
+        perfdata("delayed", totals["delayed"], "", None, None, 0),
+        perfdata("failed", totals["failed"], "", None, None, 0),
+        perfdata("paused_queues", len(paused), "", None, None, 0),
+        perfdata("longest_running", int(age), "s", warning, critical, 0),
+    ]
+    return state, message, perf
+
+
 def rotate(args):
     path = args.token_file or os.environ.get("IMMICH_API_TOKEN_FILE")
     if not path:
@@ -431,6 +589,8 @@ def uncertain_rotation(reason):
 
 MODES = {
     "health": (check_health, "check that the server answers its ping endpoint", float),
+    "jobs": (check_jobs, "check the job queues for long-running jobs, paused queues and failed jobs",
+             parse_duration),
     "storage": (check_storage, "check the storage usage of the server", float),
     "stats": (check_stats, "report the asset statistics of the server", parse_size),
     "update": (check_update, "check whether a newer Immich release is available", float),
@@ -469,8 +629,19 @@ def build_parser():
     check.add_argument("-c", "--critical", help="critical threshold as a range")
 
     subparsers = parser.add_subparsers(dest="mode", required=True, metavar="MODE")
+    modes = {}
     for name, (_, description, _) in sorted(MODES.items()):
-        subparsers.add_parser(name, parents=[connection, check], help=description, description=description)
+        modes[name] = subparsers.add_parser(name, parents=[connection, check], help=description,
+                                            description=description)
+
+    jobs = modes["jobs"]
+    jobs.add_argument("-x", "--exclude", action="append", metavar="QUEUE",
+                      help="do not check the run time of jobs in this queue; repeatable")
+    jobs.add_argument("--max-failed", type=int, metavar="N",
+                      help="WARNING if more than N failed jobs are kept (default: not checked)")
+    jobs.add_argument("--state-file", metavar="FILE",
+                      help="where to remember since when jobs run (default: "
+                           "$XDG_STATE_HOME/check_immich/jobs-HOST-PORT.json)")
 
     help_text = "rotate the API key and store the new one"
     rotation = subparsers.add_parser("rotate", parents=[connection], help=help_text, description=help_text)
@@ -497,9 +668,12 @@ def main():
         print("IMMICH %s %s - %s" % (args.mode.upper(), STATE_TEXT[err.state], err.message))
         return err.state
 
-    output = "IMMICH %s %s - %s" % (args.mode.upper(), STATE_TEXT[state], message)
+    first, _, details = message.partition("\n")
+    output = "IMMICH %s %s - %s" % (args.mode.upper(), STATE_TEXT[state], first)
     if perf:
         output += " | " + " ".join(perf)
+    if details:
+        output += "\n" + details
     print(output)
     return state
 

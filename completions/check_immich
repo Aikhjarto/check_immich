@@ -16,12 +16,20 @@ _check_immich()
             mapfile -t COMPREPLY < <(compgen -A hostname -- "$cur")
             return
             ;;
-        -f | --token-file)
+        -x | --exclude)
+            # the queues of Immich 3.4
+            mapfile -t COMPREPLY < <(compgen -W 'backgroundTask backupDatabase duplicateDetection
+                editor faceDetection facialRecognition integrityCheck library metadataExtraction
+                migration notifications ocr search sidecar smartSearch storageTemplateMigration
+                thumbnailGeneration videoConversion workflow' -- "$cur")
+            return
+            ;;
+        -f | --token-file | --state-file)
             compopt -o filenames 2>/dev/null
             mapfile -t COMPREPLY < <(compgen -f -- "$cur")
             return
             ;;
-        -p | --port | -t | --timeout | -T | --token | -w | --warning | -c | --critical)
+        -p | --port | -t | --timeout | -T | --token | -w | --warning | -c | --critical | --max-failed)
             return
             ;;
     esac
@@ -39,11 +47,16 @@ _check_immich()
     local options
     case $mode in
         '')
-            options='-h --help -V --version health stats storage update rotate'
+            options='-h --help -V --version health jobs stats storage update rotate'
             ;;
         health | stats | storage | update)
             options='-h --help -H --hostname -p --port -S --ssl -k --insecure
                 -t --timeout -T --token -f --token-file -w --warning -c --critical'
+            ;;
+        jobs)
+            options='-h --help -H --hostname -p --port -S --ssl -k --insecure
+                -t --timeout -T --token -f --token-file -w --warning -c --critical
+                -x --exclude --max-failed --state-file'
             ;;
         rotate)
             options='-h --help -H --hostname -p --port -S --ssl -k --insecure

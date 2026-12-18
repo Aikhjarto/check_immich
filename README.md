@@ -7,6 +7,7 @@ monitoring host needs nothing but network access and an API token.
 | Mode | Answers |
 |---|---|
 | `health` | Does the server answer its ping endpoint, and how fast? |
+| `jobs` | Does a job run for too long, is a queue paused, do failed jobs pile up? |
 | `storage` | How much of the storage is used? |
 | `stats` | How many photos and videos are stored, and how much space do they use? |
 | `update` | Is a newer Immich release available than the one that is running? |
@@ -21,6 +22,7 @@ check_immich health  -H immich.example.com
 check_immich storage -H immich.example.com -f /etc/icinga2/immich.token -w 80 -c 90
 check_immich stats   -H immich.example.com -f /etc/icinga2/immich.token
 check_immich update  -H immich.example.com -f /etc/icinga2/immich.token
+check_immich jobs    -H immich.example.com -f /etc/icinga2/immich.token -w 2h -c 6h
 ```
 
 Common options: `-H` host name (required), `-p` port (default 2283), `-S` for
@@ -28,10 +30,10 @@ HTTPS, `-k` to skip certificate verification, `-t` timeout in seconds.
 
 ## API token
 
-`health` uses the unauthenticated ping endpoint. `storage`, `stats` and `update` need an
-API token, created in Immich under **Account settings → API keys**. Read
-permissions are enough for the checks; `rotate` also needs `apiKey.read` and
-`apiKey.rotate`.
+`health` uses the unauthenticated ping endpoint. `storage`, `stats`, `update` and `jobs`
+need an API token, created in Immich under **Account settings → API keys**. Read
+permissions are enough for the checks (`jobs` needs `queue.read` and
+`queueJob.read`); `rotate` also needs `apiKey.read` and `apiKey.rotate`.
 
 Never pass the token with `-T` in a service definition: command lines are
 visible to every user via `ps`. Put it in a file that only the monitoring user
@@ -106,7 +108,8 @@ Quote a range with `~` on the command line, as shown: bash expands an
 unquoted `~:10` to your home directory followed by `:10`.
 
 The thresholds apply to the response time in seconds (`health`), the storage
-usage in percent (`storage`) and the used space in bytes (`stats`). Byte
+usage in percent (`storage`), the used space in bytes (`stats`) and the run
+time of the longest running job (`jobs`, see [Jobs](#jobs)). Byte
 thresholds accept the suffixes `K`, `M`, `G`, `T` and `P`, for example
 `-w 500G -c 1T`.
 
@@ -117,6 +120,38 @@ WARNING while a newer release exists, and UNKNOWN if the server's own release
 check is more than three days old. It has no thresholds (`-w` and `-c` are
 accepted and ignored) and no performance data. A check interval of a few hours
 is enough, for example `check_interval 360`.
+
+## Jobs
+
+`jobs` reads the job queues (`/api/queues`) and reports:
+
+- **Jobs that run too long**: WARNING after 2 hours and CRITICAL after 6 hours,
+  or after `-w` and `-c`. Durations take the suffixes `s`, `m`, `h` and `d`
+  (seconds without a suffix), for example `-w 90m -c 4h`. The message names
+  the queue, the job and the id it works on (usually an asset), for example
+  `thumbnailGeneration: AssetGenerateThumbnails (id 87dd47ae-…) running for at
+  least 1 h 05 min`. `-x QUEUE` leaves a queue out of this check (repeatable),
+  for jobs that may legitimately run for hours; a queue name the server does
+  not know is UNKNOWN, so a typo does not go unnoticed.
+- **Paused queues**: always WARNING, so that a queue paused by hand is not
+  forgotten.
+- **Failed jobs**: Immich keeps failed jobs in the queue; with
+  `--max-failed N` more than N of them are a WARNING. Not checked by default.
+  Most errors of the job handlers (a broken image that gets no thumbnail) do
+  not count as failed jobs; crashes and jobs that stalled do.
+
+The API tells when a job was created, not when it started, and a job may wait
+for hours behind a large import. So the run time counts from the first check
+that saw the job running, remembered in a state file
+(`$XDG_STATE_HOME/check_immich/jobs-HOST-PORT.json`, or
+`~/.local/state/...`; change it with `--state-file`). A job is therefore
+noticed at most one check interval late, and a job that was already running
+when the check was set up counts from then. If the state file cannot be
+written, the check says so in its output and every job counts as just started.
+
+The output lists the queues that hold jobs, one per line, after the summary.
+Performance data: the number of active, waiting, delayed and failed jobs, the
+number of paused queues and the run time of the longest running job in seconds.
 
 ## Performance data
 
