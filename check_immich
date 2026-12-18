@@ -26,7 +26,7 @@ UNKNOWN = 3
 
 STATE_TEXT = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 DEFAULT_PORT = 2283
 DEFAULT_TIMEOUT = 10
 # Immich looks up the latest release on its own; an older answer says its lookup is stuck
@@ -563,15 +563,24 @@ def perf_label(name):
 
 
 def count_offline(args, token, library_id):
-    """Offline assets of a library, trashed ones included; None above the page limit."""
+    """Offline assets of a library, trashed ones included; None above the page limit.
+
+    Uses the search filter with cursor paging (Immich 3.2 and later). The flat
+    fields libraryId, isOffline, withDeleted and page are deprecated since
+    Immich 4 and cannot be combined with a cursor. The filter includes trashed
+    assets unless it filters on trashedAt."""
     count = 0
-    for page in range(1, SEARCH_MAX_PAGES + 1):
-        body = {"libraryId": library_id, "isOffline": True, "withDeleted": True,
-                "size": SEARCH_PAGE_SIZE, "page": page}
+    cursor = None
+    for _ in range(SEARCH_MAX_PAGES):
+        body = {"filter": {"libraryId": {"eq": library_id}, "isOffline": {"eq": True}},
+                "size": SEARCH_PAGE_SIZE}
+        if cursor:
+            body["cursor"] = cursor
         answer, _ = api_get(args, "/search/metadata", token, body)
         assets = answer["assets"]
         count += int(assets["count"])
-        if not assets.get("nextPage"):
+        cursor = assets.get("nextCursor")
+        if not cursor:
             return count
     return None
 

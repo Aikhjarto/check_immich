@@ -164,7 +164,8 @@ library whose import path is gone, for example because a network mount
 failed, loses all its assets at the next scan: Immich marks them offline and
 moves them to the trash, and emptying the trash later deletes them with their
 albums, faces and descriptions. The check counts the offline assets of each
-library, trashed ones included (`/api/search/metadata`), and is WARNING above
+library, trashed ones included (`/api/search/metadata` with the search
+filter and cursor paging, Immich 3.2 or later), and is WARNING above
 10 and CRITICAL above 100, or above `-w` and `-c`. A few offline assets are
 normal: files deleted at the source, or excluded by a new exclusion pattern,
 stay offline in the trash until it is emptied. Counting stops at 10,000

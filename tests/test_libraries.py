@@ -44,17 +44,21 @@ class Server:
         if path == "/search/metadata":
             self.searches.append(body)
             self.assertions(body)
-            offline = self.libraries[body["libraryId"]][2]
-            before = (body["page"] - 1) * body["size"]
+            offline = self.libraries[body["filter"]["libraryId"]["eq"]][2]
+            before = int(body.get("cursor", "c0")[1:])
             count = max(0, min(body["size"], offline - before))
             more = offline > before + body["size"]
-            return {"assets": {"count": count, "total": count, "items": [],
-                               "nextPage": str(body["page"] + 1) if more else None}}, 0.0
+            return {"assets": {"count": count, "items": [], "nextPage": None,
+                               "nextCursor": "c%d" % (before + body["size"]) if more else None}}, 0.0
         raise AssertionError(path)
 
     @staticmethod
     def assertions(body):
-        assert body["isOffline"] is True and body["withDeleted"] is True, body
+        # Immich 4 rejects the deprecated flat fields together with a cursor
+        assert not {"libraryId", "isOffline", "withDeleted", "page"} & set(body), body
+        assert body["filter"]["isOffline"] == {"eq": True}, body
+        assert "trashedAt" not in body["filter"], body
+        assert body.get("cursor", "c") != "", body
 
 
 def run(libraries, **options):
@@ -87,7 +91,7 @@ class LibrariesTests(unittest.TestCase):
                                         critical=immich.Range.parse("5000"))
         self.assertEqual(state, immich.WARNING)
         self.assertIn("L: 2500 offline asset(s)", message)
-        self.assertEqual([body["page"] for body in server.searches], [1, 2, 3])
+        self.assertEqual([body.get("cursor") for body in server.searches], [None, "c1000", "c2000"])
 
     def test_thresholds(self):
         self.assertEqual(run({"a": ("L", 100, 11, 1)})[0], immich.WARNING)
