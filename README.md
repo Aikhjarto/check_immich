@@ -8,6 +8,7 @@ monitoring host needs nothing but network access and an API token.
 |---|---|
 | `health` | Does the server answer its ping endpoint, and how fast? |
 | `jobs` | Does a job run for too long, is a queue paused, do failed jobs pile up? |
+| `libraries` | Have external libraries gone offline, and when were they last scanned? |
 | `storage` | How much of the storage is used? |
 | `stats` | How many photos and videos are stored, and how much space do they use? |
 | `update` | Is a newer Immich release available than the one that is running? |
@@ -23,6 +24,7 @@ check_immich storage -H immich.example.com -f /etc/icinga2/immich.token -w 80 -c
 check_immich stats   -H immich.example.com -f /etc/icinga2/immich.token
 check_immich update  -H immich.example.com -f /etc/icinga2/immich.token
 check_immich jobs    -H immich.example.com -f /etc/icinga2/immich.token -w 2h -c 6h
+check_immich libraries -H immich.example.com -f /etc/icinga2/immich.token
 ```
 
 Common options: `-H` host name (required), `-p` port (default 2283), `-S` for
@@ -30,10 +32,11 @@ HTTPS, `-k` to skip certificate verification, `-t` timeout in seconds.
 
 ## API token
 
-`health` uses the unauthenticated ping endpoint. `storage`, `stats`, `update` and `jobs`
-need an API token, created in Immich under **Account settings → API keys**. Read
+`health` uses the unauthenticated ping endpoint. The other checks need an API
+token, created in Immich under **Account settings → API keys**. Read
 permissions are enough for the checks (`jobs` needs `queue.read` and
-`queueJob.read`); `rotate` also needs `apiKey.read` and `apiKey.rotate`.
+`queueJob.read`, `libraries` needs `library.read`, `library.statistics` and
+`asset.read`); `rotate` also needs `apiKey.read` and `apiKey.rotate`.
 
 Never pass the token with `-T` in a service definition: command lines are
 visible to every user via `ps`. Put it in a file that only the monitoring user
@@ -108,8 +111,9 @@ Quote a range with `~` on the command line, as shown: bash expands an
 unquoted `~:10` to your home directory followed by `:10`.
 
 The thresholds apply to the response time in seconds (`health`), the storage
-usage in percent (`storage`), the used space in bytes (`stats`) and the run
-time of the longest running job (`jobs`, see [Jobs](#jobs)). Byte
+usage in percent (`storage`), the used space in bytes (`stats`), the run
+time of the longest running job (`jobs`, see [Jobs](#jobs)) and the offline
+assets of a library (`libraries`, see [Libraries](#libraries)). Byte
 thresholds accept the suffixes `K`, `M`, `G`, `T` and `P`, for example
 `-w 500G -c 1T`.
 
@@ -152,6 +156,27 @@ written, the check says so in its output and every job counts as just started.
 The output lists the queues that hold jobs, one per line, after the summary.
 Performance data: the number of active, waiting, delayed and failed jobs, the
 number of paused queues and the run time of the longest running job in seconds.
+
+## Libraries
+
+`libraries` looks at the external libraries (`/api/libraries`). An external
+library whose import path is gone, for example because a network mount
+failed, loses all its assets at the next scan: Immich marks them offline and
+moves them to the trash, and emptying the trash later deletes them with their
+albums, faces and descriptions. The check counts the offline assets of each
+library, trashed ones included (`/api/search/metadata`), and is WARNING above
+10 and CRITICAL above 100, or above `-w` and `-c`. A few offline assets are
+normal: files deleted at the source, or excluded by a new exclusion pattern,
+stay offline in the trash until it is emptied. Counting stops at 10,000
+("at least 10000").
+
+It is also WARNING if a library was last scanned more than 26 hours ago
+(`--max-scan-age`, with the suffixes `s`, `m`, `h` and `d`), or never: the
+nightly scan stopped.
+
+Performance data per library, named after it in lower case
+(`Fotos Thomas` → `fotos_thomas_…`): the number of assets, the offline assets
+and the age of the last scan in seconds.
 
 ## Performance data
 

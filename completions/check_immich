@@ -29,7 +29,7 @@ _check_immich()
             mapfile -t COMPREPLY < <(compgen -f -- "$cur")
             return
             ;;
-        -p | --port | -t | --timeout | -T | --token | -w | --warning | -c | --critical | --max-failed)
+        -p | --port | -t | --timeout | -T | --token | -w | --warning | -c | --critical | --max-failed | --max-scan-age)
             return
             ;;
     esac
@@ -47,11 +47,16 @@ _check_immich()
     local options
     case $mode in
         '')
-            options='-h --help -V --version health jobs stats storage update rotate'
+            options='-h --help -V --version health jobs libraries stats storage update rotate'
             ;;
         health | stats | storage | update)
             options='-h --help -H --hostname -p --port -S --ssl -k --insecure
                 -t --timeout -T --token -f --token-file -w --warning -c --critical'
+            ;;
+        libraries)
+            options='-h --help -H --hostname -p --port -S --ssl -k --insecure
+                -t --timeout -T --token -f --token-file -w --warning -c --critical
+                --max-scan-age'
             ;;
         jobs)
             options='-h --help -H --hostname -p --port -S --ssl -k --insecure

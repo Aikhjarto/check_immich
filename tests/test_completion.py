@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PLUGIN = os.path.join(ROOT, "check_immich")
 COMPLETION = os.path.join(ROOT, "completions", "check_immich")
-MODES = ("health", "jobs", "stats", "storage", "update", "rotate")
+MODES = ("health", "jobs", "libraries", "stats", "storage", "update", "rotate")
 
 
 def complete(*words, command="check_immich", cwd=None):
@@ -87,6 +87,7 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(complete("stats", option, ""), [], option)
             self.assertEqual(complete("stats", option, "=", ""), [], option)
         self.assertEqual(complete("jobs", "--max-failed", ""), [])
+        self.assertEqual(complete("libraries", "--max-scan-age", ""), [])
 
     def test_unknown_mode(self):
         self.assertEqual(complete("bogus", ""), [])
